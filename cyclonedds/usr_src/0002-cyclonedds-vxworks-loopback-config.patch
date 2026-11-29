@@ -1,0 +1,49 @@
+From: Andrei Kholodnyi <andrei.kholodnyi@windriver.com>
+Date: Sun, 29 Nov 2026 11:29:10 +0100
+Subject: [PATCH] cyclonedds: install the VxWorks loopback configuration
+
+---
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6bdb24a..65d174e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -406,6 +406,14 @@ install(
+   DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}/idlc"
+   COMPONENT dev)
+ 
++# VxWorks: the loopback configuration (point CYCLONEDDS_URI at it)
++if(CMAKE_SYSTEM_NAME STREQUAL "VxWorks")
++  install(
++    FILES "${CycloneDDS_SOURCE_DIR}/etc/vxworks/cyclonedds-loopback.xml"
++    DESTINATION "${CMAKE_INSTALL_DATADIR}/cyclonedds"
++    COMPONENT dev)
++endif()
++
+ # Generated file paths
+ # although the following files are generated, they are checked into source
+ # control for convenience, but the user must copy them manually
+diff --git a/etc/vxworks/cyclonedds-loopback.xml b/etc/vxworks/cyclonedds-loopback.xml
+new file mode 100644
+index 0000000..573a674
+--- /dev/null
++++ b/etc/vxworks/cyclonedds-loopback.xml
+@@ -0,0 +1,18 @@
++<!--
++  CycloneDDS configuration for ROS 2 on VxWorks.
++
++  Two RTPs on the same target discover each other over the loopback interface.
++  Without this, CycloneDDS binds a non-loopback interface and multicast
++  discovery does not complete between RTPs (talker publishes, listener stays
++  silent). Point CYCLONEDDS_URI at this file on every node, e.g. in vxscript or
++  per-RTP: set env CYCLONEDDS_URI=/usr/share/cyclonedds/cyclonedds-loopback.xml
++-->
++<CycloneDDS>
++  <Domain id="any">
++    <General>
++      <Interfaces>
++        <NetworkInterface address="127.0.0.1"></NetworkInterface>
++      </Interfaces>
++    </General>
++  </Domain>
++</CycloneDDS>

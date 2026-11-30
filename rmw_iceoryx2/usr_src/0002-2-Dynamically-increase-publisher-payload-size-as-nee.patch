@@ -1,0 +1,25 @@
+From 54132859ce9832006d56fd181ad2cd91b4528b6c Mon Sep 17 00:00:00 2001
+From: Jeff Ithier <jeff@ithier.dev>
+Date: Wed, 12 Feb 2025 14:49:09 +0100
+Subject: [PATCH 2/5] [#2] Dynamically increase publisher payload size as
+ needed
+
+---
+ rmw_iceoryx2_cxx/src/impl/runtime/publisher.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/rmw_iceoryx2_cxx/src/impl/runtime/publisher.cpp b/rmw_iceoryx2_cxx/src/impl/runtime/publisher.cpp
+index 4a3306c..0be1488 100644
+--- a/rmw_iceoryx2_cxx/src/impl/runtime/publisher.cpp
++++ b/rmw_iceoryx2_cxx/src/impl/runtime/publisher.cpp
+@@ -56,6 +56,7 @@ Publisher::Publisher(CreationLock,
+     auto publisher = iox2_pubsub_service.value()
+                          .publisher_builder()
+                          .initial_max_slice_len(::rmw::iox2::message_size(m_typesupport))
++                         .allocation_strategy(::iox2::AllocationStrategy::PowerOfTwo)
+                          .create();
+     if (!publisher.has_value()) {
+         RMW_IOX2_CHAIN_ERROR_MSG(::iox2::bb::into<const char*>(publisher.error()));
+-- 
+2.53.0
+

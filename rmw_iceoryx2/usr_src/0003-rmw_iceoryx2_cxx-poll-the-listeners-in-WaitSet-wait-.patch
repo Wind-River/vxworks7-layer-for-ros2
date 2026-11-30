@@ -1,0 +1,151 @@
+From 4ca2dbf8b1772408392699eda55623696523061c Mon Sep 17 00:00:00 2001
+From: Andrei Kholodnyi <andrei.kholodnyi@windriver.com>
+Date: Mon, 30 Nov 2026 13:27:26 +0000
+Subject: [PATCH 3/5] rmw_iceoryx2_cxx: poll the listeners in WaitSet::wait on
+ VxWorks
+
+The VxWorks event backend of iceoryx2 (sem_bitset_posix_shared_memory) has
+no file descriptors: iox2_listener_get_file_descriptor returns NULL, and
+attaching that listener to an iceoryx2 WaitSet crashes the first rmw_wait
+(signal 11). On VxWorks, WaitSet::wait drains every mapped guard condition
+and subscriber listener with try_wait_all instead, and repeats that every
+millisecond until one of them had events or the timeout passed. A zero
+timeout is a single pass.
+---
+ .../rmw_iceoryx2_cxx/impl/runtime/waitset.hpp | 12 +++
+ rmw_iceoryx2_cxx/src/impl/runtime/waitset.cpp | 84 +++++++++++++++++++
+ 2 files changed, 96 insertions(+)
+
+diff --git a/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/runtime/waitset.hpp b/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/runtime/waitset.hpp
+index 70f46dd..1d6d4fe 100644
+--- a/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/runtime/waitset.hpp
++++ b/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/runtime/waitset.hpp
+@@ -265,6 +265,18 @@ private:
+     auto process_trigger(const WaitableEntity waitable_type,
+                          const StorageIndex storage_index) -> ::iox2::bb::Expected<void, ErrorType>;
+ 
++#ifdef __VXWORKS__
++    /// @brief Wait by polling the mapped listeners (VxWorks)
++    /// @details The VxWorks event backend of iceoryx2 (sem_bitset_posix_shared_memory) has no file
++    ///          descriptors, so its listeners cannot be attached to an iceoryx2 WaitSet. Drain every
++    ///          mapped listener, repeat every POLL_INTERVAL until one had events or the timeout passed.
++    auto poll_wait(const ::iox2::bb::Optional<Duration>& timeout)
++        -> ::iox2::bb::Expected<std::vector<TriggeredWaitable>, ErrorType>;
++
++    /// @brief Drain all events of one mapped listener; true if it had any
++    auto poll_listener(const RmwMapping& mapping) -> ::iox2::bb::Expected<bool, ErrorType>;
++#endif
++
+ private:
+     // Pointer (not reference) so the class is move-assignable, which iox2::bb::Optional's
+     // re-assign path requires. The context is guaranteed non-null after construction.
+diff --git a/rmw_iceoryx2_cxx/src/impl/runtime/waitset.cpp b/rmw_iceoryx2_cxx/src/impl/runtime/waitset.cpp
+index cd1969c..e91ffae 100644
+--- a/rmw_iceoryx2_cxx/src/impl/runtime/waitset.cpp
++++ b/rmw_iceoryx2_cxx/src/impl/runtime/waitset.cpp
+@@ -12,6 +12,9 @@
+ #include "iox2/bb/into.hpp"
+ #include "iox2/callback_progression.hpp"
+ #include "iox2/waitset.hpp"
++
++#include <chrono>
++#include <thread>
+ #include "rmw_iceoryx2_cxx/impl/common/error_message.hpp"
+ #include "rmw_iceoryx2_cxx/impl/common/log.hpp"
+ 
+@@ -87,6 +90,10 @@ auto WaitSet::wait(const ::iox2::bb::Optional<Duration>& timeout)
+         }
+     }
+ 
++#ifdef __VXWORKS__
++    return poll_wait(timeout);
++#endif
++
+     // Context for this specific wait call.
+     // Cleaned up automatically at end of scope, detaching all attachments from the waitset.
+     WaitContext ctx;
+@@ -238,4 +245,81 @@ auto WaitSet::process_trigger(const WaitableEntity waitable_type,
+     return {};
+ }
+ 
++#ifdef __VXWORKS__
++namespace {
++// How long poll_wait sleeps between two passes over the listeners.
++constexpr auto POLL_INTERVAL = std::chrono::milliseconds(1);
++} // namespace
++
++auto WaitSet::poll_listener(const RmwMapping& mapping) -> ::iox2::bb::Expected<bool, ErrorType> {
++    using ::iox2::bb::err;
++
++    uint64_t events = 0;
++    auto drain = [&events](auto& listener) -> ::iox2::bb::Expected<void, ErrorType> {
++        if (auto result = listener.try_wait_all([&events](auto) { ++events; }); !result.has_value()) {
++            RMW_IOX2_CHAIN_ERROR_MSG("failed to retrieve events from listener");
++            return err(ErrorType::LISTENER_FAILURE);
++        }
++        return ::iox2::bb::Expected<void, ErrorType>{};
++    };
++
++    switch (mapping.waitable_type) {
++    case WaitableEntity::GUARD_CONDITION: {
++        auto stored = get_stored_listener<GuardConditionListener>(mapping.storage_index);
++        if (!stored.has_value()) {
++            RMW_IOX2_CHAIN_ERROR_MSG("unable to find guard condition listener at provided index");
++            return err(ErrorType::INVALID_STORAGE_INDEX);
++        }
++        if (auto result = drain(stored.value()->listener); !result.has_value()) {
++            return err(result.error());
++        }
++        break;
++    }
++    case WaitableEntity::SUBSCRIBER: {
++        auto stored = get_stored_listener<SubscriberListener>(mapping.storage_index);
++        if (!stored.has_value()) {
++            RMW_IOX2_CHAIN_ERROR_MSG("unable to find subscriber listener at provided index");
++            return err(ErrorType::INVALID_STORAGE_INDEX);
++        }
++        if (auto result = drain(stored.value()->listener); !result.has_value()) {
++            return err(result.error());
++        }
++        break;
++    }
++    default:
++        RMW_IOX2_CHAIN_ERROR_MSG("attempted to poll an unknown waitable type");
++        return err(ErrorType::INVALID_WAITABLE_TYPE);
++    }
++    return events > 0;
++}
++
++auto WaitSet::poll_wait(const ::iox2::bb::Optional<Duration>& timeout)
++    -> ::iox2::bb::Expected<std::vector<TriggeredWaitable>, ErrorType> {
++    using ::iox2::bb::err;
++    using Clock = std::chrono::steady_clock;
++
++    // no timeout, or one too long to add to now() without overflow: wait until triggered
++    constexpr uint64_t MAX_TIMEOUT_NS = 365ULL * 24 * 3600 * 1000000000ULL;
++    const auto deadline = timeout.has_value() && timeout.value().as_nanos() < MAX_TIMEOUT_NS
++                              ? Clock::now() + std::chrono::nanoseconds(timeout.value().as_nanos())
++                              : Clock::time_point::max();
++    std::vector<TriggeredWaitable> triggered;
++    while (true) {
++        for (const auto& mapping : m_mapping) {
++            auto result = poll_listener(mapping);
++            if (!result.has_value()) {
++                return err(result.error());
++            }
++            if (result.value()) {
++                triggered.push_back(TriggeredWaitable{mapping});
++            }
++        }
++        if (!triggered.empty() || zero_timeout(timeout) || Clock::now() >= deadline) {
++            return triggered;
++        }
++        std::this_thread::sleep_for(POLL_INTERVAL);
++    }
++}
++#endif
++
+ } // namespace rmw::iox2
+-- 
+2.53.0
+

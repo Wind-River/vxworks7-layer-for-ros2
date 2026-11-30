@@ -1,0 +1,105 @@
+From f629695e04bb10f1eea727036d633716af8ffe21 Mon Sep 17 00:00:00 2001
+From: Andrei Kholodnyi <andrei.kholodnyi@windriver.com>
+Date: Mon, 30 Nov 2026 13:32:45 +0000
+Subject: [PATCH 4/5] rmw_iceoryx2_cxx: serialize messages with C typesupport
+
+rmw_serialize, rmw_deserialize and serialized_message_size looked up only the
+C++ FastCDR typesupport (fastrtps_cpp). Messages with C typesupport, e.g. rcl's
+rosout (rcl_interfaces/Log) and every rclpy message, have only fastrtps_c, so
+their publish failed ("failed to get typesupport handle", "failed to loan
+bytes required for serialization"). Use the fastrtps_c handle when there is no
+fastrtps_cpp one; both carry message_type_support_callbacks_t. As upstream
+#57 (ea857c1, "Serialize messages with C typesupport"), which needs a newer
+iceoryx2.
+---
+ .../impl/message/typesupport.hpp              | 23 +++++++++++++++++++
+ .../src/impl/message/introspection.cpp        |  3 ++-
+ rmw_iceoryx2_cxx/src/rmw/serialize.cpp        |  5 ++--
+ 3 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/message/typesupport.hpp b/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/message/typesupport.hpp
+index 147a900..23401c3 100644
+--- a/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/message/typesupport.hpp
++++ b/rmw_iceoryx2_cxx/include/rmw_iceoryx2_cxx/impl/message/typesupport.hpp
+@@ -17,4 +17,27 @@
+ #define RMW_ICEORYX2_CXX_TYPESUPPORT_C rosidl_typesupport_fastrtps_c__identifier
+ #define RMW_ICEORYX2_CXX_TYPESUPPORT_CPP rosidl_typesupport_fastrtps_cpp::typesupport_identifier
+ 
++#include "rcutils/error_handling.h"
++#include "rosidl_runtime_c/message_type_support_struct.h"
++
++namespace rmw::iox2
++{
++
++/// @brief The FastCDR serialization typesupport of a message
++/// @details The C++ one (fastrtps_cpp) for messages with C++ typesupport, else the C one
++///          (fastrtps_c) for messages with C typesupport, e.g. rcl's rosout and rclpy. Both carry
++///          message_type_support_callbacks_t. A failed lookup leaves an rcutils error; it is reset
++///          before the C lookup, so a C message does not leave a stale error behind.
++/// @return The handle, or nullptr if the message has neither
++inline auto fastrtps_typesupport(const rosidl_message_type_support_t* type_support)
++    -> const rosidl_message_type_support_t* {
++    if (auto handle = get_message_typesupport_handle(type_support, RMW_ICEORYX2_CXX_TYPESUPPORT_CPP)) {
++        return handle;
++    }
++    rcutils_reset_error();
++    return get_message_typesupport_handle(type_support, RMW_ICEORYX2_CXX_TYPESUPPORT_C);
++}
++
++} // namespace rmw::iox2
++
+ #endif
+diff --git a/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp b/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp
+index d3e8bfa..4146f45 100644
+--- a/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp
++++ b/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp
+@@ -12,6 +12,7 @@
+ #include "rmw_iceoryx2_cxx/impl/common/error_message.hpp"
+ #include "rosidl_typesupport_fastrtps_cpp/identifier.hpp"
+ #include "rosidl_typesupport_fastrtps_cpp/message_type_support.h"
++#include "rmw_iceoryx2_cxx/impl/message/typesupport.hpp"
+ #include "rosidl_typesupport_introspection_c/identifier.h"
+ #include "rosidl_typesupport_introspection_cpp/field_types.hpp"
+ #include "rosidl_typesupport_introspection_cpp/identifier.hpp"
+@@ -129,7 +130,7 @@ size_t serialized_message_size(const void* ros_message, const rosidl_message_typ
+         return 0;
+     }
+     if (auto handle =
+-            get_message_typesupport_handle(type_support, rosidl_typesupport_fastrtps_cpp::typesupport_identifier)) {
++            ::rmw::iox2::fastrtps_typesupport(type_support)) {
+         auto callbacks = static_cast<const message_type_support_callbacks_t*>(handle->data);
+         return 4 + callbacks->get_serialized_size(ros_message); // 4 bytes for CDR header
+     }
+diff --git a/rmw_iceoryx2_cxx/src/rmw/serialize.cpp b/rmw_iceoryx2_cxx/src/rmw/serialize.cpp
+index 988f367..6647ea7 100644
+--- a/rmw_iceoryx2_cxx/src/rmw/serialize.cpp
++++ b/rmw_iceoryx2_cxx/src/rmw/serialize.cpp
+@@ -14,6 +14,7 @@
+ #include "rosidl_typesupport_cpp/message_type_support.hpp"
+ #include "rosidl_typesupport_fastrtps_cpp/identifier.hpp"
+ #include "rosidl_typesupport_fastrtps_cpp/message_type_support.h"
++#include "rmw_iceoryx2_cxx/impl/message/typesupport.hpp"
+ 
+ const char* const rmw_iox2_serialization_format = "iceoryx2";
+ 
+@@ -43,7 +44,7 @@ rmw_ret_t rmw_serialize(const void* ros_message,
+ 
+     // Handle for fastrtps typesupport
+     const rosidl_message_type_support_t* handle =
+-        get_message_typesupport_handle(type_support, rosidl_typesupport_fastrtps_cpp::typesupport_identifier);
++        ::rmw::iox2::fastrtps_typesupport(type_support);
+     if (!handle) {
+         RMW_IOX2_CHAIN_ERROR_MSG("failed to get typesupport handle");
+         return RMW_RET_ERROR;
+@@ -89,7 +90,7 @@ rmw_ret_t rmw_deserialize(const rmw_serialized_message_t* serialized_message,
+ 
+     // Handle for fastrtps typesupport
+     const rosidl_message_type_support_t* handle =
+-        get_message_typesupport_handle(type_support, rosidl_typesupport_fastrtps_cpp::typesupport_identifier);
++        ::rmw::iox2::fastrtps_typesupport(type_support);
+     if (!handle) {
+         RMW_IOX2_CHAIN_ERROR_MSG("failed to get typesupport handle");
+         return RMW_RET_ERROR;
+-- 
+2.53.0
+

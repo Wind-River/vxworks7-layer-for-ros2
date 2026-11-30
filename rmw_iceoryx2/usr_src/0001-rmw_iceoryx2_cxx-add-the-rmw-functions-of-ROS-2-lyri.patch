@@ -1,0 +1,96 @@
+From 0fb2b7ccf2cae0d3f75be2960736aad524951cb7 Mon Sep 17 00:00:00 2001
+From: Andrei Kholodnyi <andrei.kholodnyi@windriver.com>
+Date: Mon, 30 Nov 2026 00:28:27 +0000
+Subject: [PATCH 1/5] rmw_iceoryx2_cxx: add the rmw functions of ROS 2 lyrical
+
+Lyrical's rmw interface adds rmw_event_type_is_supported,
+rmw_get_clients_info_by_service and rmw_get_servers_info_by_service.
+rmw_implementation resolves every rmw function of the loaded implementation
+by name, so without them a node cannot use rmw_iceoryx2_cxx.
+
+rmw_event_type_is_supported returns false: events are not implemented yet
+(rmw_publisher_event_init and rmw_subscription_event_init return
+RMW_RET_UNSUPPORTED). The two service endpoint queries check their
+arguments and return RMW_RET_UNSUPPORTED, like
+rmw_get_publishers_info_by_topic.
+---
+ rmw_iceoryx2_cxx/src/rmw/event.cpp |  7 +++++
+ rmw_iceoryx2_cxx/src/rmw/graph.cpp | 41 ++++++++++++++++++++++++++++++
+ 2 files changed, 48 insertions(+)
+
+diff --git a/rmw_iceoryx2_cxx/src/rmw/event.cpp b/rmw_iceoryx2_cxx/src/rmw/event.cpp
+index c579b30..cde6d75 100644
+--- a/rmw_iceoryx2_cxx/src/rmw/event.cpp
++++ b/rmw_iceoryx2_cxx/src/rmw/event.cpp
+@@ -62,4 +62,11 @@ rmw_ret_t rmw_event_set_callback(rmw_event_t* rmw_event, rmw_event_callback_t ca
+     // Implementation -------------------------------------------------------------------------------
+     return RMW_RET_UNSUPPORTED;
+ }
++
++bool rmw_event_type_is_supported(rmw_event_type_t rmw_event_type) {
++    // Events are not implemented yet: rmw_publisher_event_init and
++    // rmw_subscription_event_init return RMW_RET_UNSUPPORTED for every type.
++    (void)rmw_event_type;
++    return false;
++}
+ }
+diff --git a/rmw_iceoryx2_cxx/src/rmw/graph.cpp b/rmw_iceoryx2_cxx/src/rmw/graph.cpp
+index 3bcade5..60121c3 100644
+--- a/rmw_iceoryx2_cxx/src/rmw/graph.cpp
++++ b/rmw_iceoryx2_cxx/src/rmw/graph.cpp
+@@ -14,6 +14,7 @@
+ #include "rcutils/types/string_array.h"
+ #include "rmw/convert_rcutils_ret_to_rmw_ret.h"
+ #include "rmw/get_node_info_and_types.h"
++#include "rmw/get_service_endpoint_info.h"
+ #include "rmw/get_service_names_and_types.h"
+ #include "rmw/get_topic_endpoint_info.h"
+ #include "rmw/get_topic_names_and_types.h"
+@@ -605,4 +606,44 @@ rmw_ret_t rmw_get_client_names_and_types_by_node(const rmw_node_t* rmw_node,
+     // Implementation -------------------------------------------------------------------------------
+     return RMW_RET_UNSUPPORTED;
+ }
++
++// Service endpoints ================================================================================================
++
++rmw_ret_t rmw_get_clients_info_by_service(const rmw_node_t* rmw_node,
++                                          rcutils_allocator_t* allocator,
++                                          const char* service_name,
++                                          bool no_mangle,
++                                          rmw_service_endpoint_info_array_t* clients_info) {
++    // Invariants ----------------------------------------------------------------------------------
++    RMW_IOX2_ENSURE_NOT_NULL(rmw_node, RMW_RET_INVALID_ARGUMENT);
++    RMW_IOX2_ENSURE_NOT_NULL(service_name, RMW_RET_INVALID_ARGUMENT);
++    RMW_IOX2_ENSURE_NOT_NULL(clients_info, RMW_RET_INVALID_ARGUMENT);
++    RMW_IOX2_ENSURE_IMPLEMENTATION(rmw_node->implementation_identifier, RMW_RET_INCORRECT_RMW_IMPLEMENTATION);
++    if (!rcutils_allocator_is_valid(allocator)) {
++        return RMW_RET_INVALID_ARGUMENT;
++    }
++    (void)no_mangle;
++
++    // Implementation -------------------------------------------------------------------------------
++    return RMW_RET_UNSUPPORTED;
++}
++
++rmw_ret_t rmw_get_servers_info_by_service(const rmw_node_t* rmw_node,
++                                          rcutils_allocator_t* allocator,
++                                          const char* service_name,
++                                          bool no_mangle,
++                                          rmw_service_endpoint_info_array_t* servers_info) {
++    // Invariants ----------------------------------------------------------------------------------
++    RMW_IOX2_ENSURE_NOT_NULL(rmw_node, RMW_RET_INVALID_ARGUMENT);
++    RMW_IOX2_ENSURE_NOT_NULL(service_name, RMW_RET_INVALID_ARGUMENT);
++    RMW_IOX2_ENSURE_NOT_NULL(servers_info, RMW_RET_INVALID_ARGUMENT);
++    RMW_IOX2_ENSURE_IMPLEMENTATION(rmw_node->implementation_identifier, RMW_RET_INCORRECT_RMW_IMPLEMENTATION);
++    if (!rcutils_allocator_is_valid(allocator)) {
++        return RMW_RET_INVALID_ARGUMENT;
++    }
++    (void)no_mangle;
++
++    // Implementation -------------------------------------------------------------------------------
++    return RMW_RET_UNSUPPORTED;
++}
+ }
+-- 
+2.53.0
+

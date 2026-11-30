@@ -1,0 +1,66 @@
+From a77365b66f9262f06076d6d76aafaa9d430957e9 Mon Sep 17 00:00:00 2001
+From: Andrei Kholodnyi <andrei.kholodnyi@windriver.com>
+Date: Mon, 30 Nov 2026 15:18:56 +0000
+Subject: [PATCH 5/5] rmw_iceoryx2_cxx: raise the std::thread stack size on
+ VxWorks
+
+iceoryx2 needs up to about 210 KB of stack per rmw call (measured on
+VxWorks 26.09: rmw_create_publisher 206 KB, rmw_wait 187 KB, rmw_shutdown
+125 KB, rmw_publish 29 KB). A VxWorks std::thread gets 60 KB: the C++
+library creates it with C11 thrd_create, which uses libc's thrd_stack_sz.
+rclcpp's threads overflowed; the signal handler thread crashed in
+rmw_shutdown on Ctrl-C (signal 11, stack probe below the stack).
+
+rmw_init raises thrd_stack_sz to 512 KB with libc's vxthrdStackSizeSet,
+before rclcpp creates its threads (rclcpp::init initializes the context,
+then installs the signal handlers). Only the processes that load this rmw
+are affected. Raw pthreads keep libc's default (20 KB); the RTP environment
+variable PTHREAD_STACK_SIZE_DEFAULT sets that one.
+---
+ rmw_iceoryx2_cxx/src/rmw/init.cpp | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/rmw_iceoryx2_cxx/src/rmw/init.cpp b/rmw_iceoryx2_cxx/src/rmw/init.cpp
+index 49e1e68..97ce455 100644
+--- a/rmw_iceoryx2_cxx/src/rmw/init.cpp
++++ b/rmw_iceoryx2_cxx/src/rmw/init.cpp
+@@ -20,6 +20,24 @@
+ 
+ constexpr const char* DEFAULT_ENCLAVE = "";
+ 
++
++#ifdef __VXWORKS__
++// iceoryx2 needs up to about 210 KB of stack per rmw call (measured on VxWorks 26.09:
++// rmw_create_publisher 206 KB, rmw_wait 187 KB, rmw_shutdown 125 KB, rmw_publish 29 KB).
++// A VxWorks std::thread gets 60 KB (C11 thrd_create uses libc's thrd_stack_sz), so a
++// thread rclcpp creates (signal handler, graph listener, executors) overflows its stack.
++// rmw_init raises the std::thread stack size of the process, before rclcpp creates those
++// threads. vxthrdStackSizeSet (libc.so.1) sets thrd_stack_sz for a size > 0 and returns the
++// previous one; with 0 it only returns it. It is not declared in the SDK headers.
++// Raw pthreads keep the libc default (20 KB); PTHREAD_STACK_SIZE_DEFAULT in the
++// environment of the RTP sets that one.
++extern "C" size_t vxthrdStackSizeSet(size_t size);
++
++namespace {
++constexpr size_t RMW_IOX2_THREAD_STACK_SIZE = 512 * 1024;
++} // namespace
++#endif
++
+ extern "C" {
+ 
+ rmw_ret_t rmw_init_options_init(rmw_init_options_t* init_options, rcutils_allocator_t allocator) {
+@@ -77,6 +95,11 @@ rmw_ret_t rmw_init(const rmw_init_options_t* rmw_init_options, rmw_context_t* co
+     RMW_IOX2_ENSURE_IMPLEMENTATION(rmw_init_options->implementation_identifier, RMW_RET_INCORRECT_RMW_IMPLEMENTATION);
+ 
+     // Implementation -------------------------------------------------------------------------------
++#ifdef __VXWORKS__
++    if (vxthrdStackSizeSet(0) < RMW_IOX2_THREAD_STACK_SIZE) {
++        vxthrdStackSizeSet(RMW_IOX2_THREAD_STACK_SIZE);
++    }
++#endif
+     using rmw::iox2::allocate;
+     using rmw::iox2::construct;
+     using rmw::iox2::create_in_place;
+-- 
+2.53.0
+

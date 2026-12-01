@@ -1,0 +1,43 @@
+From a415ec79874db5c5c0a3a9ee6bc57465628c83b4 Mon Sep 17 00:00:00 2001
+From: Andrei Kholodnyi <andrei.kholodnyi@windriver.com>
+Date: Tue, 1 Dec 2026 13:58:52 +0000
+Subject: [PATCH] rmw_iceoryx2_cxx: reset the error of the C++ introspection
+ lookup
+
+is_pod() and message_size() look up the C++ introspection typesupport first.
+For a message with C typesupport, e.g. rcl's rosout (rcl_interfaces/Log), that
+lookup fails and leaves its rcutils error set, and the next failing lookup
+prints "This error state is being overwritten". Reset the error after the
+failed C++ lookup. As upstream eff18bb ([#151] Reset the error left by the C++
+introspection lookup of C type support), which applies to the later
+find_introspection().
+---
+ rmw_iceoryx2_cxx/src/impl/message/introspection.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp b/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp
+index 4146f45..7c50008 100644
+--- a/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp
++++ b/rmw_iceoryx2_cxx/src/impl/message/introspection.cpp
+@@ -104,6 +104,8 @@ bool is_pod(const rosidl_message_type_support_t* type_support) {
+         auto members = static_cast<const rosidl_typesupport_introspection_cpp::MessageMembers*>(handle->data);
+         return is_pod(members);
+     }
++    // C type support has no C++ introspection; do not leave that lookup's error behind
++    rcutils_reset_error();
+     return false;
+ }
+ 
+@@ -115,7 +117,8 @@ size_t message_size(const rosidl_message_type_support_t* type_support) {
+         return members->size_of_;
+     }
+ 
+-    // Try C typesupport if C++ failed
++    // Try C typesupport if C++ failed; drop the error of the C++ lookup first
++    rcutils_reset_error();
+     if (auto handle = get_message_typesupport_handle(type_support, rosidl_typesupport_introspection_c__identifier)) {
+         auto members = static_cast<const rosidl_typesupport_introspection_c__MessageMembers*>(handle->data);
+         return members->size_of_;
+-- 
+2.53.0
+
